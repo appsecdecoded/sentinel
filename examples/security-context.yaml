@@ -1,0 +1,23 @@
+app_name: "Payments API"
+
+trust_boundaries:
+  - "All routes under /api/v1/ require JWT auth middleware unless explicitly marked public."
+  - "Database queries must use parameterized SQLAlchemy statements; raw string interpolation is prohibited."
+
+custom_sanitizers:
+  - name: "sanitize_html_input"
+    mitigates: ["XSS"]
+    description: "Escapes untrusted HTML using bleach with a strict allowlist before template rendering."
+
+custom_rules:
+  - id: "NO-RAW-SQL"
+    description: "Flag any f-string, .format(), or string concatenation passed directly into cursor.execute()."
+    severity: "HIGH"
+  - id: "NO-HARDCODED-SECRETS"
+    description: "Flag hardcoded API keys, JWT secrets, or cloud credentials in source files."
+    severity: "CRITICAL"
+
+ignore_paths:
+  - "tests/*"
+  - "*.md"
+  - "*.lock"
