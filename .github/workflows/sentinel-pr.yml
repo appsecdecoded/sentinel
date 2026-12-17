@@ -1,0 +1,99 @@
+name: Sentinel Security PR Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  sentinel-review:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Sentinel
+        run: pip install .
+
+      - name: Run Sentinel security scan
+        id: scan
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          BASE_REF: ${{ github.base_ref }}
+          CONFIG_PATH: ${{ vars.SENTINEL_CONFIG || 'examples/security-context.yaml' }}
+          PROVIDER_NAME: ${{ vars.SENTINEL_PROVIDER || 'anthropic' }}
+        run: |
+          set +e
+          CONFIG_ARGS=()
+          POLICY_FILE="$RUNNER_TEMP/sentinel-context.yaml"
+          if git show "origin/${BASE_REF}:${CONFIG_PATH}" > "$POLICY_FILE" 2>/dev/null; then
+            CONFIG_ARGS=(--config "$POLICY_FILE")
+          else
+            echo "::warning::Policy file '${CONFIG_PATH}' not found on origin/${BASE_REF}; using Sentinel default policy."
+            rm -f "$POLICY_FILE"
+          fi
+          sentinel scan \
+            --base "origin/${BASE_REF}" \
+            "${CONFIG_ARGS[@]}" \
+            --provider "$PROVIDER_NAME" \
+            --format markdown \
+            --output sentinel-report.md \
+            --fail-on high
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Comment report on Pull Request
+        if: always() && hashFiles('sentinel-report.md') != ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- sentinel-security-review -->';
+            const maxLen = 65000;
+            let report = fs.readFileSync('sentinel-report.md', 'utf8');
+            let body = `${marker}\n${report}`;
+            if (body.length > maxLen) {
+              const notice = '\n\n---\n_Report truncated to fit GitHub PR comment size limit._\n';
+              body = body.slice(0, maxLen - notice.length) + notice;
+            }
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+      - name: Fail job on high-severity findings or scan errors
+        if: steps.scan.outputs.exit_code != '0'
+        env:
+          SCAN_EXIT_CODE: ${{ steps.scan.outputs.exit_code }}
+        run: |
+          echo "Sentinel exited with code $SCAN_EXIT_CODE"
+          exit "$SCAN_EXIT_CODE"
